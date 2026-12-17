@@ -20,44 +20,53 @@ class SRIM_Table:
         electronic_stopping_MeV_um = [0]  # Stopping power in MeV/(mg/cm^2)
         nuclear_stopping_MeV_um = [0]
         path_length_mm = [0]
-        
-        # Read the file
+
+        # The header length differs between SRIM versions (SRIM-2012 writes
+        # "Density =" and repeats the "Ion =" line, which SRIM-2008 does not),
+        # so the density line and the table are found by content, not line number.
+        #unit conversions as (multiply, divide) so the values are exact as before
+        energy_to_MeV = {'eV': (1, 1e6), 'keV': (1, 1e3), 'MeV': (1, 1), 'GeV': (1e3, 1)}
+        length_to_mm = {'A': (1, 1e7), 'um': (1, 1e3), 'mm': (1, 1), 'm': (1e3, 1), 'km': (1e6, 1)}
+        table_density = None
+        in_table = False
         with open(data_path, 'r') as file:
-            for i, line in enumerate(file):
-                if i == 10:#read in density at which calculation was done
-                    table_density = float(line.split()[3])*1e3#convert g/cm^3 to mg/cm^3
-                # Start reading from the 26th line and stop after the 105th line
-                if 27 <= i <= 105:
-                    if line.strip():  # Ensure the line is not empty
-                        parts = line.split()
-                        # Handle energy conversion based on unit
-                        energy_value = float(parts[0])
-                        energy_unit = parts[1]
-                        if energy_unit == 'keV':
-                            energy = energy_value / 1000  # Convert from keV to MeV
-                        elif energy_unit == 'MeV':
-                            energy = energy_value
-                        
-                        # Stopping powers are in MeV/(mg/cm^2)
-                        elec = float(parts[2])
-                        nucl = float(parts[3])
-        
-                        # Convert path length to mm
-                        path_value = float(parts[4])  # Get the number part before the unit
-                        path_unit = parts[5]         # Get the unit part
-        
-                        if path_unit == 'um':
-                            path = path_value / 1000  # Convert from um to mm
-                        elif path_unit == 'mm':
-                            path = path_value
-                        elif path_unit == 'm':
-                            path = path_value * 1000  # Convert from m to mm
-                        
-                        # Append to lists
-                        energy_MeV.append(energy)
-                        electronic_stopping_MeV_um.append(elec)
-                        nuclear_stopping_MeV_um.append(nucl)
-                        path_length_mm.append(path)
+            for line in file:
+                stripped = line.strip()
+                if table_density is None and 'Density' in line and 'g/cm3' in line:
+                    #density at which calculation was done, g/cm^3 -> mg/cm^3
+                    parts = line.split('=')[1].split()
+                    table_density = float(parts[0])*1e3
+                    continue
+                if 'Stopping Units' in line and not in_table:
+                    units = ''.join(line.split('=')[1].split())
+                    if units != 'MeV/(mg/cm2)':
+                        raise ValueError('SRIM file %s has stopping units %s, expected MeV/(mg/cm2)'%(data_path, units))
+                    continue
+                if not in_table:
+                    #table starts after the dashed rule under the column headings
+                    if stripped.startswith('-----------  ---'):
+                        in_table = True
+                    continue
+                if stripped.startswith('---') or not stripped:
+                    #closing rule: end of table
+                    break
+                parts = line.split()
+                mult, div = energy_to_MeV[parts[1]]
+                energy = float(parts[0])*mult/div
+                # Stopping powers are in MeV/(mg/cm^2)
+                elec = float(parts[2])
+                nucl = float(parts[3])
+                mult, div = length_to_mm[parts[5]]
+                path = float(parts[4])*mult/div
+
+                energy_MeV.append(energy)
+                electronic_stopping_MeV_um.append(elec)
+                nuclear_stopping_MeV_um.append(nucl)
+                path_length_mm.append(path)
+        if table_density is None:
+            raise ValueError('No target density found in SRIM file %s'%data_path)
+        if len(energy_MeV) == 1:
+            raise ValueError('No stopping table found in SRIM file %s'%data_path)
         
         # Convert lists to NumPy arrays
         self.energy_MeV = np.array(energy_MeV)
