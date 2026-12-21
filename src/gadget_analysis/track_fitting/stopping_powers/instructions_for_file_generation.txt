@@ -1,0 +1,54 @@
+To make new stopping power and ionization files, you'll need to install SRIM on a windows machine and copy over make_trim_batch.py and build_p10_tables.py. Make trim batch will be run first, followed by build_p10_tables.
+
+TRIM uses a half plane for the P10 gas, so it's possible for an ion, especially at low energies, to scatter backward and only deposit some of its energy in the p10. In these cases, fraction of energy deposited as ionization is calculated just based on the energy deposited in the gas.
+
+My testing shows that the "quick" mode for TRIM underestimates the ionization caused by tracking the full ionization cascade. By default, the full cascade will be used for heavy ions below 1 MeV. However, this is computationally expensive and it's not feasible to monte carlo as many ions resulting in signifigant statistical fluctuations. Instead a smoothed collumn is included which is from a spline fitted to the points in log log space.
+
+== quick start example ==
+1. python make_trim_batch.py 22Mg ... writes set N.
+2. Double-click run_parallelN.bat, which starts the TRIM workers and the SR tables. Wait until the log shows each worker as set N finished.
+3. python build_p10_tables.py --sets N reads setN_settings.json and writes that set's tables, including the smoothing settings you chose in step 1.
+
+== instructions for make_trim_batch.py ==
+ this writes a new numbered run set in C:\SRIM\batch: the TRIM.IN files, the worker and launcher .bat files, the SR inputs, and a setN_settings.json file.
+
+python make_trim_batch.py 22Mg 23Al
+python make_trim_batch.py 4He --extend-to-range 500 --range-pressure 2000
+python make_trim_batch.py 60Zn --cascade full --full-max 2000 --nions-full 100
+python make_trim_batch.py 7Be --energies 1 2 5 10 20 50 --smooth none
+Defaults are the settings we used:
+correct P10 at 860 Torr
+our 1–2000 keV grids
+full cascade up to 1000 keV for Z ≥ 3 and Quick otherwise
+ion counts of 300/200/100/50 for full cascade and 10,000 for Quick
+escape files on
+SR tables
+Smoothing defaults: logit spline with s = n, and c2 estimated from the data. The options are --smooth spline|none, --smooth-s, --smooth-c2 auto|value and --c2-poly.
+Other options: --pressure, --temperature, --energies/--emin/--emax, --nions-quick, --seed and --set.
+After the runs: double-click run_parallelN.bat, then run python build_p10_tables.py --sets N. It reads the settings file and writes that set's tables and stopping files.
+
+Limitations:
+1. Masses are stored only for the isotopes we've used. For any other isotope the script uses the mass number A, which barely matters for TRIM, unless you give --mass.
+2. --extend-to-range works only for Z ≤ 2. It estimates range by scaling the proton range, so its top point can be one step past what's needed.
+3. The workers in C:\SRIM\workers\w1..w12 have to exist already, as they do now.
+
+== instructions for build_p10_tables.py ==
+This script builds the  tables from the raw SRIM outputs in C:\SRIM\batch.
+
+To run it:
+
+python C:\SRIM\P10_tables\scripts\build_p10_tables.py
+Inputs: by default it reads C:\SRIM\batch; use --batch to point it elsewhere.
+Output: by default it writes to C:\SRIM\P10_tables_rebuilt, so it won't overwrite your current tables. Use --out to change that.
+Requirements: Python 3.8 or later, with numpy, pandas and scipy.
+
+This script: 
+1. Reads IONIZ.txt from each run folder (results2–results10) and sums the ion and recoil ionization columns over depth, divided by E0.
+2. For run sets 5, 6, 8, 9 and 10, it subtracts the energy that left the gas, using TRIMOUT.txt and the ion count in the matching inputsN\<job>.IN.
+3. Chooses one run per table point:
+    -- Heavy ions use full cascade up to 1000 keV, taking the latest run set first, and Quick at 2000 keV.
+    - 4He, 1H and 3H use Quick throughout.
+4. Fits the logit spline for the smoothed column. The noise constant is worked out separately for the ten heavy ions (0.161) and for the ²²⁰Rn-chain recoils (0.092).
+5. Writes the 3-column tables and the two sources files.
+6. Copies the SR Module stopping tables unchanged.
+7. Also writes all_runs.csv, which lists every parsed run.
