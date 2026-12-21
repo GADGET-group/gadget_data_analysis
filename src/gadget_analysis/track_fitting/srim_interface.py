@@ -1,19 +1,49 @@
 import numpy as np
 import os
 
+def resolve_package_path(path:str):
+    '''
+    Relative paths are looked up in the gadget_analysis package first, and are otherwise
+    left relative to the working directory.
+    '''
+    if not os.path.isabs(path):
+        package_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        candidate_path = os.path.join(package_root, path)
+        if os.path.exists(candidate_path):
+            return candidate_path
+    return path
+
+def load_ionization_fractions(ionization_file:str, use_smoothed:bool=True):
+    '''
+    Reads the IonizationFraction_smoothed column of an ionization file, or the unsmoothed
+    IonizationFraction column if use_smoothed is False.
+    returns energies in MeV (ascending), ionization fractions
+    '''
+    ionization_file = resolve_package_path(ionization_file)
+    with open(ionization_file, 'r') as file:
+        columns = [name.strip() for name in file.readline().split(',')]
+    column = 'IonizationFraction_smoothed' if use_smoothed else 'IonizationFraction'
+    if column not in columns:
+        message = 'No %s column in ionization file %s (columns: %s)'%(column, ionization_file, columns)
+        if use_smoothed:
+            message += '; pass use_smoothed_ionization=False to use the unsmoothed values'
+        raise ValueError(message)
+    ionization_data = np.loadtxt(ionization_file, skiprows=1, delimiter=',', ndmin=2)
+    ionization_data = ionization_data[np.argsort(ionization_data[:,0])]
+    return ionization_data[:,0]/1000, ionization_data[:,columns.index(column)]
+
 class SRIM_Table:
-    def __init__(self, data_path:str, material_density:float, ionization_file=None):
+    def __init__(self, data_path:str, material_density:float, ionization_file=None, use_smoothed_ionization:bool=True):
         '''
         data_path: path to SRIM file
         material_density: Density of material in mg/cm^3
-        ionization file: Optional csv file with ion_energy in keV, fraction_energy_as_ionization. 
-                         Ionization fraction is assumed to be 1 if not provided
+        ionization_file: Optional csv file with columns Energy(keV), IonizationFraction, IonizationFraction_smoothed.
+                         Ionization fraction is assumed to be 1 if not provided. If provided,
+                         get_energy_as_ionization raises a ValueError above the highest energy in the file.
+        use_smoothed_ionization: Use the IonizationFraction_smoothed column of ionization_file (default),
+                         rather than the unsmoothed IonizationFraction column
         '''
-        if not os.path.isabs(data_path):
-            repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            candidate_path = os.path.join(repo_root, data_path)
-            if os.path.exists(candidate_path):
-                data_path = candidate_path
+        data_path = resolve_package_path(data_path)
 
         # Initialize lists to store the data
         energy_MeV = [0]
@@ -75,13 +105,11 @@ class SRIM_Table:
         self.stopping_distance_mm = np.array(path_length_mm)/material_density*table_density
         self.stopping_power_MeV_mm = material_density * (electronic_stopping_MeV_um + nuclear_stopping_MeV_um)/10
 
+        self.ionization_file = ionization_file
+        self.max_ionization_energy_MeV = np.inf #highest energy with a known ionization fraction
         if type(ionization_file) != type(None):
-            #load data and sort by ascending energy
-            ionization_data = np.loadtxt(ionization_file, skiprows=1, delimiter=',')
-            ion_Es = ionization_data[:,0]/1000
-            ion_frac = ionization_data[:,1]
-            sort_i = np.argsort(ion_Es)
-            ion_Es, ion_frac = ion_Es[sort_i], ion_frac[sort_i]
+            ion_Es, ion_frac = load_ionization_fractions(ionization_file, use_smoothed_ionization)
+            self.max_ionization_energy_MeV = ion_Es[-1]
             #interpolate to get ionization fraction ateach stopping power energy
             self.ionization_fractions = np.interp(self.energy_MeV, ion_Es, ion_frac)
         else:
@@ -97,6 +125,18 @@ class SRIM_Table:
         return np.interp(distance_mm, self.stopping_distance_mm, self.energy_MeV)
     
     def get_energy_as_ionization(self, energies):
+        '''
+        Returns the part of each energy (MeV) deposited as ionization. Raises a ValueError for negative
+        energies, or energies above the range of the ionization file. Energies between 0 and the lowest
+        energy in the file are allowed, since every stopping particle passes through them.
+        '''
+        energies = np.asarray(energies)
+        #tolerance is for rounding in the energy -> range -> energy conversion
+        out_of_range = (energies < 0) | (energies > self.max_ionization_energy_MeV*(1 + 1e-9))
+        if np.any(out_of_range):
+            bad = energies[out_of_range]
+            raise ValueError('%d energies (%g to %g MeV) are outside the 0 to %g MeV range of ionization file %s'
+                             %(len(bad), np.min(bad), np.max(bad), self.max_ionization_energy_MeV, self.ionization_file))
         return np.interp(energies, self.energy_MeV, self.ionization_fractions)*energies
     
     def get_stopping_power(self, E_MeV):
